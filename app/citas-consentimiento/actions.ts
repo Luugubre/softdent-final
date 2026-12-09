@@ -22,6 +22,20 @@ function clienteCorreo(): Resend | null {
   return clave ? new Resend(clave) : null;
 }
 
+// URL pública de la app: variable configurada, o el dominio real de la petición / de Vercel
+async function urlBaseApp(): Promise<string> {
+  const configurada = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configurada && !/localhost|127\.0\.0\.1/.test(configurada)) return configurada.replace(/\/+$/, '');
+  const h = await headers();
+  const host = h.get('x-forwarded-host') ?? h.get('host');
+  if (host) {
+    const proto = h.get('x-forwarded-proto') ?? (/^(localhost|127\.)/.test(host) ? 'http' : 'https');
+    return `${proto}://${host}`;
+  }
+  const vercel = process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL;
+  return vercel ? `https://${vercel}` : 'http://localhost:3000';
+}
+
 type PayloadCita = { citaId: string; pacienteId: string; plantillaId: string; doctorId?: string };
 
 // Valida la cita contra el paciente y el doctor con sesión; el doctor del consentimiento es el de la cita.
@@ -329,7 +343,7 @@ async function crearConsentimientoYToken(payload: PayloadCita & { doctorId: stri
     return { exito: false, mensaje: 'Error al crear el token de firma.' };
   }
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+  const appUrl = await urlBaseApp();
   const linkFirma = `${appUrl}/firmar/${tokenRaw}`;
 
   await registrarEventoPaciente({
