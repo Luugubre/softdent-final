@@ -5,7 +5,7 @@ import { limpiarHtmlDocumento } from '@/lib/html-seguro';
 import crypto from 'crypto';
 import { headers } from 'next/headers';
 import { registrarEventoPaciente } from '@/lib/registro-auditoria';
-import { generarPdfConsentimientoBase64 } from '@/lib/pdf-consentimiento';
+import { generarPdfConsentimientoBytes } from '@/lib/pdf-consentimiento';
 
 const supabase = getSupabase();
 
@@ -202,8 +202,8 @@ export async function procesarFirmaPaciente(
 
   const pacienteNombre = [paciente?.nombres, paciente?.apellidos].filter(Boolean).join(' ') || 'Paciente';
 
-  // Generar PDF final con firma del paciente, firma del doctor, fecha, folio y hash
-  const pdfBase64 = await generarPdfConsentimientoBase64({
+  // Generar PDF final en bytes con firma del paciente, firma del doctor, fecha, folio y hash
+  const pdfBytes = await generarPdfConsentimientoBytes({
     id: consentimiento.id,
     folio: consentimiento.folio,
     titulo: consentimiento.titulo,
@@ -225,6 +225,21 @@ export async function procesarFirmaPaciente(
     doctor_firma_svg: doctor?.firma_svg ?? null,
   });
 
+  // Subir PDF binario al bucket privado 'consentimientos'
+  const rutaStorage = `${consentimiento.paciente_id}/${consentimiento.id}.pdf`;
+  const { error: errStorage } = await supabase.storage
+    .from('consentimientos')
+    .upload(rutaStorage, pdfBytes, {
+      contentType: 'application/pdf',
+      upsert: true,
+    });
+
+  if (errStorage) {
+    console.error('Error al subir PDF a Storage:', errStorage);
+    await supabase.from('tokens_firma_consentimiento').update({ usado_at: null }).eq('id', tokenRecord.id);
+    return { exito: false, mensaje: 'Error al almacenar el documento PDF.' };
+  }
+
   const { error: errUpdate } = await supabase
     .from('consentimientos_paciente')
     .update({
@@ -236,7 +251,7 @@ export async function procesarFirmaPaciente(
       firmante_es_apoderado: payload.esApoderado,
       firmante_ip: ip,
       firmante_user_agent: userAgent,
-      pdf_base64: pdfBase64,
+      pdf_path: rutaStorage,
       updated_at: ahora,
     })
     .eq('id', tokenRecord.consentimiento_id)
@@ -244,7 +259,6 @@ export async function procesarFirmaPaciente(
 
   if (errUpdate) {
     console.error('Error al actualizar consentimiento firmado:', errUpdate);
-    // Libera el token si falla el guardado
     await supabase.from('tokens_firma_consentimiento').update({ usado_at: null }).eq('id', tokenRecord.id);
     return { exito: false, mensaje: 'Error al registrar la firma.' };
   }

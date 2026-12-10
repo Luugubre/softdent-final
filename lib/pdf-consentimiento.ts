@@ -81,7 +81,7 @@ export interface DatosPdfConsentimiento {
   motivo_revocacion?: string | null;
 }
 
-export async function generarPdfConsentimientoBase64(doc: DatosPdfConsentimiento): Promise<string> {
+export async function generarPdfConsentimientoBytes(doc: DatosPdfConsentimiento): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   let page = pdfDoc.addPage([595.28, 841.89]); // A4
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -384,6 +384,10 @@ export async function generarPdfConsentimientoBase64(doc: DatosPdfConsentimiento
     color: rgb(0.35, 0.35, 0.4),
   });
 
-  const pdfBytes = await pdfDoc.save();
+  return await pdfDoc.save();
+}
+
+export async function generarPdfConsentimientoBase64(doc: DatosPdfConsentimiento): Promise<string> {
+  const pdfBytes = await generarPdfConsentimientoBytes(doc);
   return Buffer.from(pdfBytes).toString('base64');
 }

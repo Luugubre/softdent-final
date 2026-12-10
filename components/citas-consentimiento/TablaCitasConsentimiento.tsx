@@ -24,7 +24,7 @@ interface Consentimiento {
   folio?: number;
   titulo?: string;
   estado: string;
-  pdf_base64?: string;
+  pdf_path?: string | null;
 }
 
 interface Cita {
@@ -271,16 +271,8 @@ export default function TablaCitasConsentimiento({ citasIniciales = [], plantill
     const res = await obtenerPdfConsentimiento(consentimientoId);
     setCargandoId(null);
 
-    if (res.exito && res.pdfBase64) {
-      const byteCharacters = atob(res.pdfBase64);
-      const byteNumbers = new Array(byteCharacters.length);
-      for (let i = 0; i < byteCharacters.length; i++) {
-        byteNumbers[i] = byteCharacters.charCodeAt(i);
-      }
-      const byteArray = new Uint8Array(byteNumbers);
-      const blob = new Blob([byteArray], { type: 'application/pdf' });
-      const blobUrl = URL.createObjectURL(blob);
-      window.open(blobUrl, '_blank');
+    if (res.exito && res.signedUrl) {
+      window.open(res.signedUrl, '_blank', 'noopener,noreferrer');
     } else {
       alert(res.mensaje ?? 'No se encontró el PDF.');
     }
@@ -392,7 +384,7 @@ export default function TablaCitasConsentimiento({ citasIniciales = [], plantill
                           disabled={cargandoId !== null}
                           className="bg-emerald-600 text-white px-3 py-1.5 rounded text-xs font-semibold hover:bg-emerald-700 flex items-center gap-1 shadow-sm"
                         >
-                          {cargandoId === `pdf-${ultConsentimiento.id}` ? 'Generando...' : '📄 Ver PDF'}
+                          {cargandoId === `pdf-${ultConsentimiento.id}` ? 'Abriendo...' : '📄 Ver PDF'}
                         </button>
                         <button
                           onClick={() => handleRevocar(cita.id, ultConsentimiento.id)}

@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { registrarEventoPaciente } from '@/lib/registro-auditoria';
 import crypto from 'crypto';
 import { Resend } from 'resend';
-import { generarPdfConsentimientoBase64 } from '@/lib/pdf-consentimiento';
+import { generarPdfConsentimientoBytes } from '@/lib/pdf-consentimiento';
 import { autorizar } from '@/lib/auth';
 import { getSupabase } from '@/lib/supabase';
 import { MENSAJE_SIN_PERMISO } from '@/lib/permisos';
@@ -94,22 +94,33 @@ function interpolarPlantilla(
     .replace(/\{\{\s*nombre_doctor\s*\}\}/gi, datos.profesionalNombre);
 }
 
-// Citas del doctor con sesión
-export async function obtenerCitasDoctor() {
+// Citas del doctor con sesión (paginadas y filtrables por paciente o RUT)
+export async function obtenerCitasDoctor(params?: { query?: string; page?: number; pageSize?: number }) {
   const usuario = await autorizar('consentimientos.gestionar');
-  if (!usuario) return [];
+  if (!usuario) return { citas: [], total: 0 };
+
   const doctorId = usuario.id;
+  const query = (params?.query ?? '').trim();
+  const page = Math.max(1, Number(params?.page) || 1);
+  const pageSize = params?.pageSize || 10;
+
+  const desde = (page - 1) * pageSize;
+  const hasta = desde + pageSize - 1;
+
   try {
-    const { data: citas, error } = await getSupabase()
+    const relacionPaciente = query ? 'paciente:pacientes!inner' : 'paciente:pacientes';
+
+    let consulta = getSupabase()
       .from('citas')
-      .select(`
+      .select(
+        `
         id,
         inicio,
         fin,
         duracion_min,
         motivo,
         estado,
-        paciente:pacientes (
+        ${relacionPaciente} (
           id,
           nombres,
           apellidos,
@@ -123,24 +134,36 @@ export async function obtenerCitasDoctor() {
           folio,
           titulo,
           estado,
-          contenido_snapshot,
           created_at,
           firmado_at,
-          pdf_base64
+          pdf_path
         )
-      `)
+      `,
+        { count: 'exact' }
+      )
       .eq('profesional_id', doctorId)
-      .order('inicio', { ascending: true });
+      .order('inicio', { ascending: false })
+      .range(desde, hasta);
+
+    if (query) {
+      const limpio = query.replace(/\./g, '');
+      consulta = consulta.or(
+        `nombres.ilike.%${query}%,apellidos.ilike.%${query}%,rut.ilike.%${limpio}%`,
+        { foreignTable: 'pacientes' }
+      );
+    }
+
+    const { data: citas, count, error } = await consulta;
 
     if (error) {
       console.error('Error al obtener citas:', JSON.stringify(error, null, 2));
-      return [];
+      return { citas: [], total: 0 };
     }
 
-    return citas || [];
+    return { citas: citas || [], total: count || 0 };
   } catch (err) {
     console.error('Error inesperado en obtenerCitasDoctor:', err);
-    return [];
+    return { citas: [], total: 0 };
   }
 }
 
@@ -366,7 +389,6 @@ export async function enviarConsentimientoCita(payload: PayloadCita & { emailPac
       return { exito: false, mensaje: resBase.mensaje || 'Error al procesar el documento.' };
     }
 
-    // Solo se envía al correo registrado del paciente
     const correoDestino = resBase.paciente.email;
     if (!correoDestino) {
       return { exito: false, mensaje: 'El paciente no tiene un correo asignado.' };
@@ -498,7 +520,7 @@ export async function firmarConsentimientoPresencial(payload: {
       return { exito: false, mensaje: 'No se pudo registrar la firma presencial.' };
     }
 
-    const pdfBase64 = await generarPdfConsentimientoBase64({
+    const pdfBytes = await generarPdfConsentimientoBytes({
       id: insertado.id,
       folio: insertado.folio,
       titulo: base.titulo,
@@ -519,10 +541,22 @@ export async function firmarConsentimientoPresencial(payload: {
       doctor_firma_svg: base.doctor?.firma_svg ?? null,
     });
 
-    await getSupabase()
-      .from('consentimientos_paciente')
-      .update({ pdf_base64: pdfBase64 })
-      .eq('id', insertado.id);
+    const rutaStorage = `${payload.pacienteId}/${insertado.id}.pdf`;
+    const { error: errStorage } = await getSupabase().storage
+      .from('consentimientos')
+      .upload(rutaStorage, pdfBytes, {
+        contentType: 'application/pdf',
+        upsert: true,
+      });
+
+    if (errStorage) {
+      console.error('Error subiendo PDF presencial a Storage:', errStorage);
+    } else {
+      await getSupabase()
+        .from('consentimientos_paciente')
+        .update({ pdf_path: rutaStorage })
+        .eq('id', insertado.id);
+    }
 
     await registrarEventoPaciente({
       pacienteId: payload.pacienteId,
@@ -563,16 +597,20 @@ export async function revocarConsentimiento(consentimientoId: string, motivo: st
         estado: 'REVOCADO',
         motivo_revocacion: motivoLimpio,
         revocado_at: ahora,
+        pdf_path: null,
         pdf_base64: null,
         updated_at: ahora,
       })
       .eq('id', consentimientoId)
-      .select('id, paciente_id, titulo, folio')
+      .select('id, paciente_id, titulo, folio, pdf_path')
       .single();
 
     if (error || !consentimiento) {
       return { exito: false, mensaje: 'No se pudo revocar el consentimiento.' };
     }
+
+    const rutaStorage = `${consentimiento.paciente_id}/${consentimiento.id}.pdf`;
+    await getSupabase().storage.from('consentimientos').remove([rutaStorage]);
 
     await registrarEventoPaciente({
       pacienteId: consentimiento.paciente_id,
@@ -599,7 +637,7 @@ export async function revocarConsentimiento(consentimientoId: string, motivo: st
   }
 }
 
-// PDF con firmas
+// PDF con firmas mediante URL firmada temporal de Storage
 export async function obtenerPdfConsentimiento(consentimientoId: string) {
   const usuario = await autorizar('consentimientos.gestionar');
   if (!usuario) return { exito: false, mensaje: MENSAJE_SIN_PERMISO };
@@ -611,7 +649,8 @@ export async function obtenerPdfConsentimiento(consentimientoId: string) {
       return { exito: false, mensaje: 'ID de consentimiento no proporcionado.' };
     }
 
-    const { data: consentimiento, error } = await getSupabase()
+    const supabase = getSupabase();
+    const { data: consentimiento, error } = await supabase
       .from('consentimientos_paciente')
       .select(`
         *,
@@ -630,45 +669,73 @@ export async function obtenerPdfConsentimiento(consentimientoId: string) {
       return { exito: false, mensaje: 'No se encontró el consentimiento en la base de datos.' };
     }
 
-    const paciente = Array.isArray(consentimiento.paciente)
-      ? consentimiento.paciente[0]
-      : consentimiento.paciente;
-    const doctor = Array.isArray(consentimiento.doctor)
-      ? consentimiento.doctor[0]
-      : consentimiento.doctor;
+    let rutaStorage = consentimiento.pdf_path;
 
-    const pacienteNombre =
-      [paciente?.nombres, paciente?.apellidos].filter(Boolean).join(' ') || 'Paciente';
+    // Si es un registro previo sin pdf_path en Storage, lo genera y sube automáticamente
+    if (!rutaStorage) {
+      const paciente = Array.isArray(consentimiento.paciente)
+        ? consentimiento.paciente[0]
+        : consentimiento.paciente;
+      const doctor = Array.isArray(consentimiento.doctor)
+        ? consentimiento.doctor[0]
+        : consentimiento.doctor;
 
-    const pdfBase64 = await generarPdfConsentimientoBase64({
-      id: consentimiento.id,
-      folio: consentimiento.folio,
-      titulo: consentimiento.titulo,
-      estado: consentimiento.estado,
-      contenido_snapshot: consentimiento.contenido_snapshot,
-      hash_contenido_sha256: consentimiento.hash_contenido_sha256,
-      firma_paciente_url: consentimiento.firma_paciente_url,
-      firma_doctor_url: consentimiento.firma_doctor_url,
-      firmado_at: consentimiento.firmado_at,
-      firmante_nombre: consentimiento.firmante_nombre,
-      firmante_rut: consentimiento.firmante_rut,
-      firmante_es_apoderado: consentimiento.firmante_es_apoderado,
-      firmante_ip: consentimiento.firmante_ip,
-      paciente_nombre: pacienteNombre,
-      paciente_rut: paciente?.rut ?? null,
-      doctor_nombre: doctor?.nombre_completo ?? null,
-      doctor_especialidad: doctor?.especialidad ?? null,
-      doctor_registro: doctor?.registro_profesional ?? null,
-      doctor_firma_svg: doctor?.firma_svg ?? null,
-      motivo_revocacion: consentimiento.motivo_revocacion ?? null,
-    });
+      const pacienteNombre =
+        [paciente?.nombres, paciente?.apellidos].filter(Boolean).join(' ') || 'Paciente';
 
-    await getSupabase()
-      .from('consentimientos_paciente')
-      .update({ pdf_base64: pdfBase64 })
-      .eq('id', consentimiento.id);
+      const pdfBytes = await generarPdfConsentimientoBytes({
+        id: consentimiento.id,
+        folio: consentimiento.folio,
+        titulo: consentimiento.titulo,
+        estado: consentimiento.estado,
+        contenido_snapshot: consentimiento.contenido_snapshot,
+        hash_contenido_sha256: consentimiento.hash_contenido_sha256,
+        firma_paciente_url: consentimiento.firma_paciente_url,
+        firma_doctor_url: consentimiento.firma_doctor_url,
+        firmado_at: consentimiento.firmado_at,
+        firmante_nombre: consentimiento.firmante_nombre,
+        firmante_rut: consentimiento.firmante_rut,
+        firmante_es_apoderado: consentimiento.firmante_es_apoderado,
+        firmante_ip: consentimiento.firmante_ip,
+        paciente_nombre: pacienteNombre,
+        paciente_rut: paciente?.rut ?? null,
+        doctor_nombre: doctor?.nombre_completo ?? null,
+        doctor_especialidad: doctor?.especialidad ?? null,
+        doctor_registro: doctor?.registro_profesional ?? null,
+        doctor_firma_svg: doctor?.firma_svg ?? null,
+        motivo_revocacion: consentimiento.motivo_revocacion ?? null,
+      });
 
-    return { exito: true, pdfBase64, titulo: consentimiento.titulo };
+      rutaStorage = `${consentimiento.paciente_id}/${consentimiento.id}.pdf`;
+      const { error: errUpload } = await supabase.storage
+        .from('consentimientos')
+        .upload(rutaStorage, pdfBytes, {
+          contentType: 'application/pdf',
+          upsert: true,
+        });
+
+      if (errUpload) {
+        console.error('Error subiendo PDF histórico a Storage:', errUpload);
+        return { exito: false, mensaje: 'No se pudo almacenar el PDF en Storage.' };
+      }
+
+      await supabase
+        .from('consentimientos_paciente')
+        .update({ pdf_path: rutaStorage })
+        .eq('id', consentimiento.id);
+    }
+
+    // Genera enlace temporal válido por 60 segundos
+    const { data: signedData, error: signedError } = await supabase.storage
+      .from('consentimientos')
+      .createSignedUrl(rutaStorage, 60);
+
+    if (signedError || !signedData?.signedUrl) {
+      console.error('Error creando URL firmada:', signedError);
+      return { exito: false, mensaje: 'No se pudo generar el enlace seguro del PDF.' };
+    }
+
+    return { exito: true, signedUrl: signedData.signedUrl, titulo: consentimiento.titulo };
   } catch (err) {
     console.error('Error detallado en obtenerPdfConsentimiento:', err);
     return { exito: false, mensaje: 'Error al generar la lectura del PDF.' };
