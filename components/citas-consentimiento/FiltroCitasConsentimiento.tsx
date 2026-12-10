@@ -8,18 +8,20 @@ export default function FiltroCitasConsentimiento() {
   const pathname = usePathname();
   const { replace } = useRouter();
   const [isPending, startTransition] = useTransition();
-  const [texto, setTexto] = useState(searchParams.get('q') ?? '');
 
-  // Debounce de 350ms para no consultar en cada tecla
+  const queryActual = searchParams.get('q') ?? '';
+  const searchParamsString = searchParams.toString();
+  const [texto, setTexto] = useState(queryActual);
+
   useEffect(() => {
     const timer = setTimeout(() => {
-      const actual = searchParams.get('q') ?? '';
-      if (texto.trim() === actual) return;
+      const limpio = texto.trim();
+      if (limpio === queryActual) return;
 
-      const params = new URLSearchParams(searchParams);
+      const params = new URLSearchParams(searchParamsString);
       params.set('page', '1');
-      if (texto.trim()) {
-        params.set('q', texto.trim());
+      if (limpio) {
+        params.set('q', limpio);
       } else {
         params.delete('q');
       }
@@ -30,7 +32,7 @@ export default function FiltroCitasConsentimiento() {
     }, 350);
 
     return () => clearTimeout(timer);
-  }, [texto, pathname, replace, searchParams]);
+  }, [texto, queryActual, searchParamsString, pathname, replace]);
 
   return (
     <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

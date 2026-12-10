@@ -22,20 +22,6 @@ function clienteCorreo(): Resend | null {
   return clave ? new Resend(clave) : null;
 }
 
-// URL pública de la app: variable configurada, o el dominio real de la petición / de Vercel
-async function urlBaseApp(): Promise<string> {
-  const configurada = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (configurada && !/localhost|127\.0\.0\.1/.test(configurada)) return configurada.replace(/\/+$/, '');
-  const h = await headers();
-  const host = h.get('x-forwarded-host') ?? h.get('host');
-  if (host) {
-    const proto = h.get('x-forwarded-proto') ?? (/^(localhost|127\.)/.test(host) ? 'http' : 'https');
-    return `${proto}://${host}`;
-  }
-  const vercel = process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL;
-  return vercel ? `https://${vercel}` : 'http://localhost:3000';
-}
-
 type PayloadCita = { citaId: string; pacienteId: string; plantillaId: string; doctorId?: string };
 
 // Valida la cita contra el paciente y el doctor con sesión; el doctor del consentimiento es el de la cita.
@@ -122,9 +108,57 @@ export async function obtenerCitasDoctor(params?: { query?: string; page?: numbe
   const hasta = desde + pageSize - 1;
 
   try {
-    const relacionPaciente = query ? 'paciente:pacientes!inner' : 'paciente:pacientes';
+    const supabase = getSupabase();
 
-    let consulta = getSupabase()
+    if (query) {
+      const limpio = query.replace(/\./g, '');
+      const { data: citas, count, error } = await supabase
+        .from('citas')
+        .select(
+          `
+          id,
+          inicio,
+          fin,
+          duracion_min,
+          motivo,
+          estado,
+          paciente:pacientes!inner (
+            id,
+            nombres,
+            apellidos,
+            rut,
+            fecha_nacimiento,
+            email,
+            telefono
+          ),
+          consentimientos:consentimientos_paciente (
+            id,
+            folio,
+            titulo,
+            estado,
+            created_at,
+            firmado_at,
+            pdf_path
+          )
+        `,
+          { count: 'exact' }
+        )
+        .eq('profesional_id', doctorId)
+        .or(`nombres.ilike.%${query}%,apellidos.ilike.%${query}%,rut.ilike.%${limpio}%`, {
+          foreignTable: 'pacientes',
+        })
+        .order('inicio', { ascending: false })
+        .range(desde, hasta);
+
+      if (error) {
+        console.error('Error al obtener citas filtradas:', JSON.stringify(error, null, 2));
+        return { citas: [], total: 0 };
+      }
+
+      return { citas: citas ?? [], total: count ?? 0 };
+    }
+
+    const { data: citas, count, error } = await supabase
       .from('citas')
       .select(
         `
@@ -134,7 +168,7 @@ export async function obtenerCitasDoctor(params?: { query?: string; page?: numbe
         duracion_min,
         motivo,
         estado,
-        ${relacionPaciente} (
+        paciente:pacientes (
           id,
           nombres,
           apellidos,
@@ -159,22 +193,12 @@ export async function obtenerCitasDoctor(params?: { query?: string; page?: numbe
       .order('inicio', { ascending: false })
       .range(desde, hasta);
 
-    if (query) {
-      const limpio = query.replace(/\./g, '');
-      consulta = consulta.or(
-        `nombres.ilike.%${query}%,apellidos.ilike.%${query}%,rut.ilike.%${limpio}%`,
-        { foreignTable: 'pacientes' }
-      );
-    }
-
-    const { data: citas, count, error } = await consulta;
-
     if (error) {
       console.error('Error al obtener citas:', JSON.stringify(error, null, 2));
       return { citas: [], total: 0 };
     }
 
-    return { citas: citas || [], total: count || 0 };
+    return { citas: citas ?? [], total: count ?? 0 };
   } catch (err) {
     console.error('Error inesperado en obtenerCitasDoctor:', err);
     return { citas: [], total: 0 };
@@ -366,7 +390,7 @@ async function crearConsentimientoYToken(payload: PayloadCita & { doctorId: stri
     return { exito: false, mensaje: 'Error al crear el token de firma.' };
   }
 
-  const appUrl = await urlBaseApp();
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
   const linkFirma = `${appUrl}/firmar/${tokenRaw}`;
 
   await registrarEventoPaciente({
@@ -556,9 +580,11 @@ export async function firmarConsentimientoPresencial(payload: {
     });
 
     const rutaStorage = `${payload.pacienteId}/${insertado.id}.pdf`;
+    const pdfBuffer = Buffer.from(pdfBytes);
+
     const { error: errStorage } = await getSupabase().storage
       .from('consentimientos')
-      .upload(rutaStorage, pdfBytes, {
+      .upload(rutaStorage, pdfBuffer, {
         contentType: 'application/pdf',
         upsert: true,
       });
@@ -683,7 +709,7 @@ export async function obtenerPdfConsentimiento(consentimientoId: string) {
       return { exito: false, mensaje: 'No se encontró el consentimiento en la base de datos.' };
     }
 
-    let rutaStorage = consentimiento.pdf_path;
+    let rutaStorage: string | null = consentimiento.pdf_path ?? null;
 
     // Si es un registro previo sin pdf_path en Storage, lo genera y sube automáticamente
     if (!rutaStorage) {
@@ -721,9 +747,11 @@ export async function obtenerPdfConsentimiento(consentimientoId: string) {
       });
 
       rutaStorage = `${consentimiento.paciente_id}/${consentimiento.id}.pdf`;
+      const pdfBuffer = Buffer.from(pdfBytes);
+
       const { error: errUpload } = await supabase.storage
         .from('consentimientos')
-        .upload(rutaStorage, pdfBytes, {
+        .upload(rutaStorage, pdfBuffer, {
           contentType: 'application/pdf',
           upsert: true,
         });

@@ -225,11 +225,13 @@ export async function procesarFirmaPaciente(
     doctor_firma_svg: doctor?.firma_svg ?? null,
   });
 
-  // Subir PDF binario al bucket privado 'consentimientos'
+  // Subir PDF binario como Buffer al bucket privado 'consentimientos' (tipado seguro en Vercel)
   const rutaStorage = `${consentimiento.paciente_id}/${consentimiento.id}.pdf`;
+  const pdfBuffer = Buffer.from(pdfBytes);
+
   const { error: errStorage } = await supabase.storage
     .from('consentimientos')
-    .upload(rutaStorage, pdfBytes, {
+    .upload(rutaStorage, pdfBuffer, {
       contentType: 'application/pdf',
       upsert: true,
     });

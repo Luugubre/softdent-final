@@ -1,9 +1,11 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import Link from 'next/link';
 import { requerirPermiso } from '@/lib/auth';
 import { obtenerCitasDoctor, obtenerPlantillasActivas } from './actions';
 import TablaCitasConsentimiento from '@/components/citas-consentimiento/TablaCitasConsentimiento';
 import FiltroCitasConsentimiento from '@/components/citas-consentimiento/FiltroCitasConsentimiento';
+
+export const dynamic = 'force-dynamic';
 
 const PAGE_SIZE = 10;
 
@@ -44,8 +46,10 @@ export default async function CitasConsentimientoPage({ searchParams }: PageProp
         </div>
       </div>
 
-      {/* Buscador por paciente o RUT */}
-      <FiltroCitasConsentimiento />
+      {/* Buscador por paciente o RUT envuelto en Suspense para build estricto en Vercel */}
+      <Suspense fallback={<div className="mb-4 h-10 w-full max-w-md rounded-lg bg-gray-100 animate-pulse" />}>
+        <FiltroCitasConsentimiento />
+      </Suspense>
 
       {citas.length === 0 ? (
         <div className="p-6 bg-gray-50 border rounded text-center text-gray-500">
