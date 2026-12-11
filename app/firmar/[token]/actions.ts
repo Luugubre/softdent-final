@@ -7,8 +7,6 @@ import { headers } from 'next/headers';
 import { registrarEventoPaciente } from '@/lib/registro-auditoria';
 import { generarPdfConsentimientoBytes } from '@/lib/pdf-consentimiento';
 
-const supabase = getSupabase();
-
 function sha256(texto: string): string {
   return crypto.createHash('sha256').update(texto).digest('hex');
 }
@@ -19,7 +17,7 @@ export async function obtenerDocumentoPorToken(tokenRaw: string) {
   }
   const tokenHash = sha256(tokenRaw);
 
-  const { data: tokenRecord, error } = await supabase
+  const { data: tokenRecord, error } = await getSupabase()
     .from('tokens_firma_consentimiento')
     .select(`
       id,
@@ -98,7 +96,7 @@ export async function procesarFirmaPaciente(
 
   const tokenHash = sha256(tokenRaw);
 
-  const { data: tokenRecord, error } = await supabase
+  const { data: tokenRecord, error } = await getSupabase()
     .from('tokens_firma_consentimiento')
     .select(`
       id,
@@ -166,7 +164,7 @@ export async function procesarFirmaPaciente(
 
   if (!rutPacienteBD || rutPacienteBD !== rutIngresadoNorm) {
     const nuevosIntentos = tokenRecord.intentos_fallidos + 1;
-    await supabase
+    await getSupabase()
       .from('tokens_firma_consentimiento')
       .update({ intentos_fallidos: nuevosIntentos })
       .eq('id', tokenRecord.id);
@@ -190,7 +188,7 @@ export async function procesarFirmaPaciente(
   const ahora = new Date().toISOString();
 
   // Token de un solo uso
-  const { data: tomado } = await supabase
+  const { data: tomado } = await getSupabase()
     .from('tokens_firma_consentimiento')
     .update({ usado_at: ahora })
     .eq('id', tokenRecord.id)
@@ -229,7 +227,7 @@ export async function procesarFirmaPaciente(
   const rutaStorage = `${consentimiento.paciente_id}/${consentimiento.id}.pdf`;
   const pdfBuffer = Buffer.from(pdfBytes);
 
-  const { error: errStorage } = await supabase.storage
+  const { error: errStorage } = await getSupabase().storage
     .from('consentimientos')
     .upload(rutaStorage, pdfBuffer, {
       contentType: 'application/pdf',
@@ -238,11 +236,11 @@ export async function procesarFirmaPaciente(
 
   if (errStorage) {
     console.error('Error al subir PDF a Storage:', errStorage);
-    await supabase.from('tokens_firma_consentimiento').update({ usado_at: null }).eq('id', tokenRecord.id);
+    await getSupabase().from('tokens_firma_consentimiento').update({ usado_at: null }).eq('id', tokenRecord.id);
     return { exito: false, mensaje: 'Error al almacenar el documento PDF.' };
   }
 
-  const { error: errUpdate } = await supabase
+  const { error: errUpdate } = await getSupabase()
     .from('consentimientos_paciente')
     .update({
       estado: 'FIRMADO',
@@ -261,7 +259,7 @@ export async function procesarFirmaPaciente(
 
   if (errUpdate) {
     console.error('Error al actualizar consentimiento firmado:', errUpdate);
-    await supabase.from('tokens_firma_consentimiento').update({ usado_at: null }).eq('id', tokenRecord.id);
+    await getSupabase().from('tokens_firma_consentimiento').update({ usado_at: null }).eq('id', tokenRecord.id);
     return { exito: false, mensaje: 'Error al registrar la firma.' };
   }
 
