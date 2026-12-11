@@ -248,7 +248,7 @@ function Formulario({
 
     let sobrecupo = false
     if (estado === "ocupado") {
-      if (!puedeSobrecupo) return setAviso({ ok: false, texto: "Ese horario está ocupado. Solo un administrador o dentista puede autorizar sobrecupos." })
+      if (!puedeSobrecupo) return setAviso({ ok: false, texto: "Ese horario está ocupado. Solo un administrador, dentista o recepcionista puede autorizar sobrecupos." })
       if (!window.confirm("⚠️ Ese bloque choca con otra cita. ¿Deseas forzar un SOBRECUPO?")) return
       sobrecupo = true
     }
