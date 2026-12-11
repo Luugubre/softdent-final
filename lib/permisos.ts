@@ -50,7 +50,7 @@ const PERMISOS = {
 
   "agenda.ver": TODOS,
   "agenda.gestionar": ["ADMINISTRADOR", "RECEPCIONISTA", "DENTISTA"],
-  "agenda.sobrecupo": ["ADMINISTRADOR", "DENTISTA"],
+  "agenda.sobrecupo": ["ADMINISTRADOR", "DENTISTA", "RECEPCIONISTA"],
   "agenda.ver_todas": ["ADMINISTRADOR", "RECEPCIONISTA", "ASISTENTE"],
   "agenda.configurar": ["ADMINISTRADOR"],
   "presupuestos.gestionar": ["ADMINISTRADOR", "DENTISTA"],
